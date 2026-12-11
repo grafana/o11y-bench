@@ -1,6 +1,6 @@
 # /// script
 # dependencies = [
-#   "litellm==1.106.0",
+#   "litellm==1.113.2",
 #   # litellm needs mcp 2.x; the runner uses its client API (read/write streams, snake_case fields)
 #   "mcp==2.3.0",
 # ]
