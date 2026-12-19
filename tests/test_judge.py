@@ -371,7 +371,9 @@ def test_evaluate_ignores_unrequested_criterion_ids_and_raises_when_none_match(
     monkeypatch.setattr(judge.time, "sleep", lambda seconds: None)
     [c1] = build_judge_criteria(_problem({"criterion": "c1", "weight": 1}), None)
 
-    with pytest.raises(JudgeError, match="no parseable <evaluation> blocks"):
+    with pytest.raises(
+        JudgeError, match=r"no parseable <evaluation> blocks for criterion_id 1 \(got 2\)"
+    ):
         judge.evaluate_with_llm(answer_transcript("x"), "claude-haiku-5-5", {1: c1})
 
     assert calls == judge.JUDGE_MAX_ATTEMPTS

@@ -185,21 +185,25 @@ def evaluate_with_llm(
             last_error = f"judge API error: {exc}"
         else:
             text = "".join(block.text for block in response.content if block.type == "text")
-            matched = {
-                cid: evaluation
-                for cid, evaluation in parse_evaluations(text).items()
-                if cid in criteria
-            }
+            parsed = parse_evaluations(text)
+            matched = {cid: evaluation for cid, evaluation in parsed.items() if cid in criteria}
             collected.update(matched)
             missing = [cid for cid in criteria if cid not in collected]
             if not missing:
                 return collected
             missing_ids = ", ".join(str(cid) for cid in missing)
-            last_error = (
-                f"judge omitted parseable <evaluation> block(s) for criterion_id {missing_ids}"
-                if matched
-                else "judge returned no parseable <evaluation> blocks"
-            )
+            if matched:
+                last_error = (
+                    f"judge omitted parseable <evaluation> block(s) for criterion_id {missing_ids}"
+                )
+            elif parsed:
+                returned_ids = ", ".join(str(cid) for cid in sorted(parsed))
+                last_error = (
+                    "judge returned no parseable <evaluation> blocks for "
+                    f"criterion_id {missing_ids} (got {returned_ids})"
+                )
+            else:
+                last_error = "judge returned no parseable <evaluation> blocks"
             content = (
                 f"{request}\n\nRetry instruction: your previous reply could not be parsed for "
                 f"criterion_id {missing_ids}. "
