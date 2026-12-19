@@ -150,6 +150,8 @@ def evaluate_with_llm(
     criteria: dict[int, JudgeCriterion],
 ) -> dict[int, Evaluation]:
     """One judge call for every criterion. Raises JudgeError when nothing can be graded."""
+    if not criteria:
+        return {}
     from anthropic import Anthropic, APIError, BadRequestError
 
     model, effort = split_model(model_spec)
@@ -168,6 +170,7 @@ def evaluate_with_llm(
 
     client = Anthropic(timeout=JUDGE_TIMEOUT_SEC)
     content = request
+    collected: dict[int, Evaluation] = {}
     last_error = ""
     for attempt in range(1, JUDGE_MAX_ATTEMPTS + 1):
         try:
@@ -182,15 +185,29 @@ def evaluate_with_llm(
             last_error = f"judge API error: {exc}"
         else:
             text = "".join(block.text for block in response.content if block.type == "text")
-            evaluations = parse_evaluations(text)
-            if evaluations:
-                return evaluations
-            last_error = "judge returned no parseable <evaluation> blocks"
+            matched = {
+                cid: evaluation
+                for cid, evaluation in parse_evaluations(text).items()
+                if cid in criteria
+            }
+            collected.update(matched)
+            missing = [cid for cid in criteria if cid not in collected]
+            if not missing:
+                return collected
+            missing_ids = ", ".join(str(cid) for cid in missing)
+            last_error = (
+                f"judge omitted parseable <evaluation> block(s) for criterion_id {missing_ids}"
+                if matched
+                else "judge returned no parseable <evaluation> blocks"
+            )
             content = (
-                f"{request}\n\nRetry instruction: your previous reply could not be parsed. "
+                f"{request}\n\nRetry instruction: your previous reply could not be parsed for "
+                f"criterion_id {missing_ids}. "
                 "Return ONLY complete <evaluation criterion_id=...> XML blocks, one per "
                 f"criterion. Start of the previous reply: {text[:300]}"
             )
         if attempt < JUDGE_MAX_ATTEMPTS:
             time.sleep(0.25 * attempt)
+    if collected:
+        return collected
     raise JudgeError(last_error)

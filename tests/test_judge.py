@@ -280,6 +280,103 @@ def test_evaluate_retries_unparseable_replies_and_sends_effort(monkeypatch) -> N
     assert "Agent (final response): x" in requests[0]["messages"][0]["content"]
 
 
+def test_evaluate_retries_incomplete_multi_criterion_replies(monkeypatch) -> None:
+    replies = iter(
+        [
+            '<evaluation criterion_id="0"><quote>a</quote><score>1</score></evaluation>\n'
+            '<evaluation criterion_id="1"><score>bad</score></evaluation>',
+            '<evaluation criterion_id="1"><quote>b</quote><score>0.5</score>'
+            "<explanation>partial</explanation></evaluation>",
+        ]
+    )
+    requests: list[dict] = []
+
+    class FakeClient:
+        def __init__(self, **kwargs) -> None:
+            self.messages = self
+
+        def stream(self, **params):
+            requests.append(params)
+            return _FakeStream(next(replies))
+
+    monkeypatch.setattr("anthropic.Anthropic", FakeClient)
+    monkeypatch.setattr(judge.time, "sleep", lambda seconds: None)
+    c0, c1 = build_judge_criteria(
+        _problem({"criterion": "c0", "weight": 1}, {"criterion": "c1", "weight": 1}),
+        None,
+    )
+
+    evaluations = judge.evaluate_with_llm(
+        answer_transcript("a and b"), "claude-haiku-5-5", {0: c0, 1: c1}
+    )
+
+    assert evaluations == {
+        0: Evaluation(1.0, "a", ""),
+        1: Evaluation(0.5, "b", "partial"),
+    }
+    assert len(requests) == 2
+    assert "criterion_id 1" in requests[1]["messages"][0]["content"]
+
+
+def test_evaluate_keeps_partial_evaluations_after_exhausting_retries(monkeypatch) -> None:
+    replies = iter(
+        [
+            '<evaluation criterion_id="0"><score>1</score>'
+            "<explanation>ok</explanation></evaluation>",
+            "still missing criterion 1",
+            "still missing criterion 1",
+        ]
+    )
+
+    class FakeClient:
+        def __init__(self, **kwargs) -> None:
+            self.messages = self
+
+        def stream(self, **params):
+            return _FakeStream(next(replies))
+
+    monkeypatch.setattr("anthropic.Anthropic", FakeClient)
+    monkeypatch.setattr(judge.time, "sleep", lambda seconds: None)
+    problem = _problem({"criterion": "c0", "weight": 1}, {"criterion": "c1", "weight": 1})
+
+    result = grade(problem, answer_transcript("x"), "claude-haiku-5-5", ctx=PROM)
+
+    assert result.status == "error"
+    assert [item.outcome for item in result.rubric] == ["pass", "error/judge"]
+    assert result.rubric[0].score == 1.0
+
+
+def test_evaluate_ignores_unrequested_criterion_ids_and_raises_when_none_match(
+    monkeypatch,
+) -> None:
+    replies = iter(
+        [
+            '<evaluation criterion_id="0"><score>1</score></evaluation>',
+            '<evaluation criterion_id="99"><score>1</score></evaluation>',
+            '<evaluation criterion_id="2"><score>1</score></evaluation>',
+        ]
+    )
+    calls = 0
+
+    class FakeClient:
+        def __init__(self, **kwargs) -> None:
+            self.messages = self
+
+        def stream(self, **params):
+            nonlocal calls
+            calls += 1
+            return _FakeStream(next(replies))
+
+    monkeypatch.setattr("anthropic.Anthropic", FakeClient)
+    monkeypatch.setattr(judge.time, "sleep", lambda seconds: None)
+    [c1] = build_judge_criteria(_problem({"criterion": "c1", "weight": 1}), None)
+
+    with pytest.raises(JudgeError, match="no parseable <evaluation> blocks"):
+        judge.evaluate_with_llm(answer_transcript("x"), "claude-haiku-5-5", {1: c1})
+
+    assert calls == judge.JUDGE_MAX_ATTEMPTS
+
+
 def test_resolve_dashboard_fact_renders_every_panel_and_variable() -> None:
     problem = _problem(
         {"criterion": "Reports the panels.", "weight": 1,
