@@ -168,6 +168,7 @@ def evaluate_with_llm(
 
     client = Anthropic(timeout=JUDGE_TIMEOUT_SEC)
     content = request
+    collected: dict[int, Evaluation] = {}
     last_error = ""
     for attempt in range(1, JUDGE_MAX_ATTEMPTS + 1):
         try:
@@ -177,20 +178,33 @@ def evaluate_with_llm(
             ) as stream:
                 response = stream.get_final_message()
         except BadRequestError as exc:
+            if collected:
+                return collected
             raise JudgeError(f"judge request rejected: {exc}") from exc
         except APIError as exc:
             last_error = f"judge API error: {exc}"
         else:
             text = "".join(block.text for block in response.content if block.type == "text")
-            evaluations = parse_evaluations(text)
-            if evaluations:
-                return evaluations
-            last_error = "judge returned no parseable <evaluation> blocks"
+            parsed = parse_evaluations(text)
+            for cid, evaluation in parsed.items():
+                if cid in criteria:
+                    collected.setdefault(cid, evaluation)
+            missing_ids = ", ".join(str(cid) for cid in criteria if cid not in collected)
+            if not missing_ids:
+                return collected
+            last_error = (
+                f"judge returned no parseable <evaluation> blocks for criterion_id {missing_ids}"
+            )
+            if parsed:
+                last_error += f" (got {', '.join(str(cid) for cid in sorted(parsed))})"
             content = (
-                f"{request}\n\nRetry instruction: your previous reply could not be parsed. "
+                f"{request}\n\nRetry instruction: your previous reply could not be parsed for "
+                f"criterion_id {missing_ids}. "
                 "Return ONLY complete <evaluation criterion_id=...> XML blocks, one per "
                 f"criterion. Start of the previous reply: {text[:300]}"
             )
         if attempt < JUDGE_MAX_ATTEMPTS:
             time.sleep(0.25 * attempt)
+    if collected:
+        return collected
     raise JudgeError(last_error)
